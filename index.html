@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>G1612: Orrery Stroboscope</title>
+<meta name="claude:search" content="G1612: Orrery Stroboscope is a hard single-screen strategy game on an HTML5 canvas. Tune a stroboscope to freeze fast-spinning brass gears so their safe boarding gaps line up, while retrograde epicycle arms shift the timing and sound-sensitive sentries patrol a central walkway. Dark brass clockwork look, three levels with saves, achievements, audio, difficulty settings, gamepad and touch controls.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#07060a;color-scheme:dark}
+html,body{height:100%;margin:0;background:var(--bg);overflow:hidden}
+body{display:flex;align-items:center;justify-content:center}
+#box{position:relative;container-type:size;box-shadow:0 0 40px #000}canvas{background:#0b0906;cursor:crosshair;width:100%;height:100%;display:block}
+#ui{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1.4cqh;background:rgba(5,4,2,.84);text-align:center;font-size:2cqw;color:#e8d9a8;font-family:Georgia,serif}
+#ui.off{display:none}#ui h1{font-size:5.6cqw;margin:0;color:#e8c25a;text-shadow:0 0 24px #a8741a}#ui h2{font-size:4cqw;margin:0;color:#e8c25a}#ui p{margin:.2em;max-width:70cqw;line-height:1.35;color:#c9b98a}
+.b{padding:.4em 1.6em;min-width:14em;border:2px solid #b08a3a;background:#17110a;color:#e8d9a8;border-radius:6px;font:inherit;font-weight:700;cursor:pointer}.b:hover:not(:disabled){background:#b08a3a;color:#120c04}.b:disabled{opacity:.35;cursor:default}
+.row{display:flex;gap:1.5cqw;align-items:center}input[type=range]{width:22cqw;accent-color:#b08a3a}
+.ld{width:30cqw;height:1.2cqh;border:1px solid #b08a3a;overflow:hidden}.ld i{display:block;height:100%;background:#e8c25a;animation:ld 1.2s forwards}@keyframes ld{from{width:0}to{width:100%}}
+#tc{position:absolute;inset:auto 0 7cqh 0;display:none;justify-content:space-between;padding:0 2cqw;pointer-events:none}#tc div{display:flex;gap:1cqw}
+#tc button{pointer-events:auto;min-width:8cqw;height:8cqw;border-radius:50%;border:2px solid #b08a3a;background:rgba(23,17,10,.75);color:#e8d9a8;font-size:2.4cqw;touch-action:none}
+@media (pointer:coarse){#tc{display:flex}}
+</style></head><body><div id="box"><canvas id="c"></canvas><div id="tc"><div><button data-k="ArrowLeft">◀</button><button data-k="ArrowRight">▶</button><button data-k="q">Q</button><button data-k="e">E</button></div><div><button data-k="lane">⇄</button><button data-k="f">F</button><button data-k=" ">⚡</button><button data-k="p">❚❚</button></div></div><div id="ui"></div></div>
+<script>
+const C=document.getElementById('c'),X=C.getContext('2d'),W=960,H=600,TAU=Math.PI*2;
+C.width=W;C.height=H;
+function fit(){const s=Math.min(innerWidth/W,innerHeight/H);const b=document.getElementById('box');b.style.width=W*s+'px';b.style.height=H*s+'px'}
+addEventListener('resize',fit);fit();
+const K=0.3927;
+const LV=[
+{name:'TUTORIAL ROOM',time:0,hold:1.2,
+ g:[{x:480,y:145,r:70,hz:2.6,amp:0,ph:0,gap:2*K,mark:Math.PI/2}],
+ s:[{cx:480,A:250,sp:0.45,R:300,ph:0}]},
+{name:'DUAL-TARGET CHALLENGE',time:110,hold:1.5,
+ g:[{x:270,y:145,r:70,hz:3.1,amp:0.03,ph:0,gap:5*K,mark:Math.PI/2},
+    {x:690,y:455,r:70,hz:2.2,amp:0.04,ph:2,gap:11*K,mark:-Math.PI/2}],
+ s:[{cx:310,A:200,sp:0.5,R:230,ph:0},{cx:650,A:220,sp:0.65,R:230,ph:2.5}]}
+];
+let lv=0,G=[],S=[],f=1,sp=0,noise=0,charge=100,over=false,time=0,rp=0,t=0,sel=0,state='menu',why='',wasF=false,firing=false,mx=0,my=0,shake=0;
+const keys={};
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const angdiff=(a,b)=>{let d=(a-b)%TAU;if(d>Math.PI)d-=TAU;if(d<-Math.PI)d+=TAU;return d};
+const bg=[...Array(7)].map((_,i)=>({x:60+i*140+(i%2)*30,y:i%2?70:540,r:90+(i*37)%50,v:(i%2?1:-1)*(0.15+i*0.03)}));
+const stars=[...Array(70)].map(()=>({x:Math.random()*W,y:Math.random()*H,a:Math.random()}));
+
+function load(n){lv=n;const L=LV[n];
+ G=L.g.map(o=>({...o,theta:Math.random()*6,app:0,drift:9,glow:0,prog:0,done:false,flashes:0,lastFlash:-9}));
+ S=L.s.map(o=>({...o,alert:0,x:o.cx}));
+ f=1;sp=0;noise=0;charge=100;over=false;time=L.time;rp=0;t=0;sel=0;state='play';why='';wasF=false}
+function end(s,w){if(state!=='play')return;state=s;why=w;shake=s==='lose'?14:0}
+const gw=g=>g.hz*(1+g.amp*Math.sin(rp+g.ph));
+
+function flash(g){
+ const w=TAU*gw(g),th=g.theta-w*(sp/Math.max(f,.01));
+ g.drift=angdiff(th,g.app);g.app=th;g.glow=1;g.flashes++;g.lastFlash=t}
+
+function aligned(g){
+ return g.flashes>=2&&t-g.lastFlash<1.5/f+0.1&&Math.abs(g.drift)<0.09&&Math.abs(angdiff(g.app+g.gap,g.mark))<0.14}
+
+function update(dt){
+ if(state!=='play')return;
+ const L=LV[lv];t+=dt;rp+=dt*0.65;
+ if(L.time){time-=dt;if(time<=0)end('lose','TIME EXPIRED: the orrery wound down')}
+ const sh=keys.Shift;
+ if(keys.ArrowLeft)f-=(sh?0.08:0.45)*dt;if(keys.ArrowRight)f+=(sh?0.08:0.45)*dt;
+ if(keys.ArrowUp)f+=1.6*dt;if(keys.ArrowDown)f-=1.6*dt;f=clamp(f,0.3,8);
+ firing=!!keys[' ']&&!over&&charge>0;
+ if(firing&&!wasF){noise=Math.min(1,noise+0.12);sp=0;G.forEach(g=>g.flashes=0)}
+ wasF=firing;
+ charge=clamp(charge+(firing?-10:16)*dt,0,100);
+ if(charge<=0)over=true;if(over&&charge>=40)over=false;
+ if(firing){noise+=(0.22+f*0.07-noise)*Math.min(1,6*dt);sp+=f*dt;
+  while(sp>=1){sp-=1;const g=G[sel];if(!g.done)flash(g)}}
+ else noise=Math.max(0,noise-0.7*dt);
+ G.forEach((g,i)=>{
+  if(!g.done)g.theta+=TAU*gw(g)*dt;
+  g.glow=Math.max(0,g.glow-dt*4);
+  if(i===sel&&firing&&!g.done){
+   if(aligned(g)){g.prog+=dt/L.hold;if(g.prog>=1){g.prog=1;g.done=true;g.app=g.mark-g.gap;g.glow=1}}
+   else g.prog=Math.max(0,g.prog-dt/L.hold*0.6)}
+  else if(!g.done)g.prog=Math.max(0,g.prog-dt/L.hold*0.1)});
+ const g=G[sel];
+ S.forEach(s=>{s.x=s.cx+s.A*Math.sin(t*s.sp+s.ph);
+  const prox=Math.max(0,1-Math.abs(s.x-g.x)/s.R);
+  s.alert=clamp(s.alert+(noise*prox*60-6)*dt,0,100);
+  if(s.alert>=100)end('lose','A SENTRY WOKE: the walkway rang out')});
+ if(G.every(g=>g.done))end('win','')
+}
+
+function gearPath(g,ang,al,col,sharp){
+ X.save();X.translate(g.x,g.y);X.rotate(ang);X.globalAlpha=al;X.fillStyle=col;
+ X.beginPath();X.arc(0,0,g.r,0,TAU);X.fill();
+ for(let i=0;i<16;i++){const a=i*TAU/16;if(Math.abs(angdiff(a,g.gap))<0.45)continue;
+  X.save();X.rotate(a);X.fillRect(g.r-3,-6,14,12);X.restore()}
+ X.fillStyle='#1c1208';X.beginPath();X.arc(0,0,g.r*0.62,0,TAU);X.fill();
+ X.fillStyle=col;for(let i=0;i<4;i++){X.save();X.rotate(i*Math.PI/2+0.3);X.fillRect(-4,0,8,g.r*0.62);X.restore()}
+ X.beginPath();X.arc(0,0,12,0,TAU);X.fill();
+ if(sharp){X.strokeStyle='#7ff0ff';X.lineWidth=4;X.beginPath();X.arc(0,0,g.r+7,g.gap-0.4,g.gap+0.4);X.stroke()}
+ X.restore();X.globalAlpha=1}
+
+function arms(g){
+ const L=LV[lv],act=g.amp>0,R=g.r+26,pa=rp*(act?1:0.15)+g.ph,retro=act&&Math.sin(rp+g.ph)<0;
+ const px=g.x+Math.cos(pa)*R,py=g.y+Math.sin(pa)*R,ea=-3*pa,ex=px+Math.cos(ea)*14,ey=py+Math.sin(ea)*14;
+ X.save();X.globalAlpha=act?0.9:0.35;X.strokeStyle=retro?'#ff6a4a':'#b08a3a';X.lineWidth=2;
+ X.beginPath();X.arc(g.x,g.y,R,0,TAU);X.globalAlpha*=0.25;X.stroke();X.globalAlpha=act?0.9:0.35;
+ X.beginPath();X.moveTo(g.x,g.y);X.lineTo(px,py);X.lineTo(ex,ey);X.stroke();
+ X.beginPath();X.arc(px,py,14,0,TAU);X.stroke();
+ X.fillStyle=retro?'#ff6a4a':'#d9b25a';X.beginPath();X.arc(ex,ey,4,0,TAU);X.fill();X.restore();
+ X.fillStyle=retro?'#ff8a6a':'#9a8450';X.font='11px monospace';X.textAlign='center';
+ X.fillText(act?(retro?'RETROGRADE':'PROGRADE'):'ARMS DORMANT',g.x,g.y+(g.y<300?g.r+44:-g.r-36))}
+
+function bar(x,y,w,h,v,col,label){
+ X.fillStyle='#1a140a';X.fillRect(x,y,w,h);X.fillStyle=col;X.fillRect(x,y,w*clamp(v,0,1),h);
+ X.strokeStyle='#6b5524';X.strokeRect(x+.5,y+.5,w,h);X.fillStyle='#e8d9a8';X.font='10px monospace';X.textAlign='left';X.fillText(label,x+4,y+h-3)}
+
+function draw(){
+ X.save();if(shake>0){X.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake);shake*=0.9}
+ const gr=X.createRadialGradient(W/2,H/2,50,W/2,H/2,520);gr.addColorStop(0,'#1d1409');gr.addColorStop(1,'#050403');
+ X.fillStyle=gr;X.fillRect(0,0,W,H);
+ stars.forEach(s=>{X.fillStyle='rgba(255,230,170,'+(0.15+0.2*Math.abs(Math.sin(t+s.a*9)))+')';X.fillRect(s.x,s.y,1.5,1.5)});
+ bg.forEach(b=>gearPath({x:b.x,y:b.y,r:b.r,gap:99},performance.now()/1000*b.v,0.1,'#8a6a2a'));
+ // walkway
+ X.fillStyle='#17110a';X.fillRect(0,268,W,64);X.strokeStyle='#6b5524';X.lineWidth=2;X.strokeRect(0,268,W,64);
+ X.fillStyle='#4a3a1a';for(let x=10;x<W;x+=40){X.beginPath();X.arc(x,274,2,0,TAU);X.fill();X.beginPath();X.arc(x,326,2,0,TAU);X.fill()}
+ const g0=G[sel];
+ // beam
+ if(firing&&g0&&g0.glow>0){X.fillStyle='rgba(255,240,190,'+(g0.glow*0.22)+')';X.beginPath();
+  X.moveTo(W/2,552);X.lineTo(g0.x-g0.r,g0.y);X.lineTo(g0.x+g0.r,g0.y);X.closePath();X.fill()}
+ X.fillStyle='#d9b25a';X.beginPath();X.arc(W/2,556,10,0,TAU);X.fill();X.fillStyle='#fff6cf';X.globalAlpha=0.3+0.7*(g0?g0.glow:0);X.beginPath();X.arc(W/2,556,5,0,TAU);X.fill();X.globalAlpha=1;
+ // gears
+ G.forEach((g,i)=>{
+  arms(g);
+  // boarding marker
+  const my2=g.mark>0?g.y+g.r+14:g.y-g.r-14;
+  X.fillStyle=g.done?'#6aff9a':'#7ff0ff';X.beginPath();
+  if(g.mark>0){X.moveTo(g.x-9,my2+10);X.lineTo(g.x+9,my2+10);X.lineTo(g.x,my2)}else{X.moveTo(g.x-9,my2-10);X.lineTo(g.x+9,my2-10);X.lineTo(g.x,my2)}X.fill();
+  const lit=i===sel&&firing&&g.flashes>0;
+  if(g.done)gearPath(g,g.app,1,'#6fcf8f',true);
+  else{
+   for(let k=0;k<4;k++)gearPath(g,g.theta-k*0.32,lit?0.05:0.16,'#c9a24a',false);
+   if(lit)gearPath(g,g.app,0.3+0.7*g.glow,'#e8c25a',true)}
+  // progress ring
+  X.strokeStyle=i===sel?'#ffe9a0':'#6b5524';X.lineWidth=i===sel?3:1;X.beginPath();X.arc(g.x,g.y,g.r+18,-Math.PI/2,-Math.PI/2+TAU*Math.max(g.prog,0.003));X.stroke();
+  X.fillStyle='#e8d9a8';X.font='bold 12px monospace';X.textAlign='center';X.fillText((i===sel?'> ':'')+'LANE '+(i+1)+(g.done?' LOCKED':''),g.x,g.y+4);
+ });
+ // sentries
+ S.forEach(s=>{const a=s.alert/100;
+  X.strokeStyle='rgba(255,'+Math.round(200-a*160)+',80,'+(0.12+a*0.3)+')';X.lineWidth=2;X.beginPath();X.arc(s.x,300,40+a*40+noise*30,0,TAU);X.stroke();
+  X.fillStyle='#8a6a2a';X.fillRect(s.x-9,296,18,26);X.beginPath();X.arc(s.x,290,9,0,TAU);X.fill();
+  X.fillStyle='rgb('+Math.round(80+a*175)+','+Math.round(255-a*210)+',90)';X.beginPath();X.arc(s.x,290,3.5,0,TAU);X.fill()});
+ // HUD
+ const L=LV[lv];
+ X.fillStyle='rgba(8,6,3,0.85)';X.fillRect(0,0,W,50);X.fillRect(0,564,W,36);
+ X.fillStyle='#e8c25a';X.font='bold 15px Georgia,serif';X.textAlign='left';
+ X.fillText('LEVEL '+(lv+1)+' / 3  -  '+L.name,12,20);
+ X.textAlign='center';X.fillStyle='#e8d9a8';X.font='13px monospace';
+ X.fillText('GEARS LOCKED '+G.filter(g=>g.done).length+' / '+G.length,W/2+60,20);
+ X.textAlign='right';X.fillText(L.time?'TIME '+Math.max(0,time).toFixed(1)+'s':'TIME  untimed',W-12,20);
+ // hint
+ let h='';
+ if(!firing)h=over?'STROBE OVERHEATED: wait to cool':'Hold SPACE to fire the stroboscope';
+ else if(g0.flashes<2)h='Strobe warming up...';
+ else if(Math.abs(g0.drift)>=0.09)h='Tune with arrows (Shift = fine) until DRIFT is near 0'+(lv===1?'. Retrograde shifts speed!':'');
+ else if(Math.abs(angdiff(g0.app+g0.gap,g0.mark))>=0.14)h='Frozen! Trim phase with Q / E to put the gap on the marker';
+ else h='ALIGNED: hold steady!';
+ if(g0.done)h='Lane locked. '+(G.every(g=>g.done)?'':'Switch lane (Tab / click gear)');
+ X.fillStyle='#ffe9a0';X.font='12px monospace';X.textAlign='center';X.fillText(h,W/2,42);
+ S.forEach((s,i)=>bar(W-170,56+i*16,160,13,s.alert/100,s.alert>70?'#d64a2a':'#b08a3a','SENTRY '+(i+1)+' ALERT'));
+ bar(12,570,200,14,noise,noise>0.5?'#d64a2a':'#b08a3a','NOISE');
+ bar(224,570,150,14,charge/100,over?'#d64a2a':'#4aa3b0','CHARGE'+(over?' (COOLING)':''));
+ X.fillStyle='#e8d9a8';X.font='12px monospace';X.textAlign='left';
+ const dh=g0.flashes>=2?(g0.drift/TAU*f):0;
+ X.fillText('STROBE '+f.toFixed(2)+' Hz   DRIFT '+(dh>=0?'+':'')+dh.toFixed(3)+' Hz   SYNC '+Math.round((g0.prog)*100)+'%',390,582);
+ X.fillStyle='#8a7a50';X.font='10px monospace';
+ X.fillText('SPACE flash | ARROWS/WHEEL tune | Q/E trim | TAB/click lane | F muffler | P pause | R restart',12,596);
+ // overlays
+ if(state!=='play')overlay();
+ X.restore();
+}
+
+function overlay(){
+ X.fillStyle='rgba(5,4,2,0.82)';X.fillRect(0,0,W,H);X.textAlign='center';
+ const T=(s,y,sz,c)=>{X.fillStyle=c||'#e8d9a8';X.font=sz;X.fillText(s,W/2,y)};
+ if(state==='menu'){
+  T('G1612: ORRERY STROBOSCOPE',150,'bold 44px Georgia,serif','#e8c25a');
+  T('Freeze the spinning gears with light. Slip aboard. Wake nothing.',190,'italic 16px Georgia,serif');
+  T('Tune the strobe to each gear\u2019s spin rate until it appears frozen, then trim the phase',250,'14px monospace');
+  T('so its safe gap meets the marker. Retrograde arms shift gear speed. Noise wakes sentries,',274,'14px monospace');
+  T('and sentries hear best on the lane nearest to them: work the far lane.',298,'14px monospace');
+  T('[1] TUTORIAL ROOM          [2] DUAL-TARGET CHALLENGE',380,'bold 20px monospace','#ffe9a0');
+  T('Press 1 or 2, click left / right half, or ENTER for Level 1',420,'14px monospace');
+  T('Hint: low strobe rates (a half or third of gear speed) also freeze it, and are quieter.',470,'13px monospace','#8a7a50');
+ }else if(state==='pause'){T('PAUSED',300,'bold 40px Georgia,serif','#e8c25a');T('P to resume  |  R restart  |  M menu',340,'14px monospace')}
+ else if(state==='win'){
+  T(lv===1?'ORRERY BOARDED: ALL CLEAR':'LEVEL 1 COMPLETE',270,'bold 40px Georgia,serif','#6aff9a');
+  T('Time on the clock: '+(LV[lv].time?time.toFixed(1)+'s left':t.toFixed(1)+'s'),310,'16px monospace');
+  T(lv===0?'ENTER / N: Level 2   |   R: replay   |   M: menu':'R: replay   |   M: menu   |   1: Level 1',360,'15px monospace','#ffe9a0')}
+ else{T('DETECTED',270,'bold 44px Georgia,serif','#ff6a4a');T(why,312,'16px monospace');
+  T('Press R or click for instant restart  |  M: menu',360,'15px monospace','#ffe9a0')}
+}
+
+addEventListener('keydown',e=>{
+ const k=e.key.length===1?e.key.toLowerCase():e.key;
+ if([' ','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Tab'].includes(e.key))e.preventDefault();
+ keys[e.key]=true;if(e.key==='Shift')keys.Shift=true;
+ if(e.repeat)return;
+ if(k==='r'){load(lv);return}
+ if(k==='m'){state='menu';return}
+ if(state==='menu'){if(k==='1')load(0);else if(k==='2')load(1);else if(k==='Enter')load(0);return}
+ if(state==='win'){if((k==='Enter'||k==='n')&&lv===0)load(1);else if(k==='1')load(0);else if(k==='2')load(1);return}
+ if(state==='lose'){if(k==='Enter')load(lv);return}
+ if(k==='p'||k==='Escape'){state=state==='pause'?'play':'pause';return}
+ if(state!=='play')return;
+ if(k==='Tab'||k==='1'||k==='2'){sel=k==='Tab'?(sel+1)%G.length:Math.min(+k-1,G.length-1)}
+ if(k==='q'||k==='e'){const d=k==='q'?-0.015:0.015;sp+=d;if(sp<0)sp+=1;if(firing)noise=Math.min(1,noise+0.08)}
+});
+addEventListener('keyup',e=>{keys[e.key]=false;if(e.key==='Shift')keys.Shift=false});
+addEventListener('blur',()=>{for(const k in keys)keys[k]=false});
+function pos(e){const r=C.getBoundingClientRect();mx=(e.clientX-r.left)*W/r.width;my=(e.clientY-r.top)*H/r.height}
+function hover(){G.forEach((g,i)=>{if(Math.hypot(mx-g.x,my-g.y)<g.r+40)sel=i})}
+C.addEventListener('mousemove',e=>{pos(e);if(state==='play')hover()});
+C.addEventListener('mousedown',e=>{pos(e);
+ if(state==='menu')load(mx>W/2?1:0);
+ else if(state==='win'&&lv===0)load(1);
+ else if(state==='win'||state==='lose')load(lv);
+ else if(state==='play'){hover();keys[' ']=true;C._m=true}});
+addEventListener('mouseup',()=>{if(C._m){keys[' ']=false;C._m=false}});
+C.addEventListener('wheel',e=>{e.preventDefault();if(state==='play')f=clamp(f-Math.sign(e.deltaY)*0.05,0.3,8)},{passive:false});
+let last=performance.now();
+function loop(n){const dt=Math.min(0.05,(n-last)/1000);last=n;update(dt);draw();requestAnimationFrame(loop)}
+requestAnimationFrame(loop);
+</script>
+<script>
+/* ===== layer: menus, saves, audio, achievements, muffler, gamepad, touch ===== */
+const $=id=>document.getElementById(id),U=$('ui');
+let save={un:1,best:[0,0,0],ach:{},set:{mus:.5,sfx:.7,dif:1},locks:0,muf:0},pts=[],toast=null,mxA=0,mf=0,mcd=0,back='menu',pp={},AC,mi=0;
+try{Object.assign(save,JSON.parse(localStorage.getItem('g1612')||'{}'))}catch(e){}
+const store=()=>{try{localStorage.setItem('g1612',JSON.stringify(save))}catch(e){}};
+const actx=()=>{try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();if(AC.state=='suspended')AC.resume()}catch(e){}};
+function tone(fr,d,ty,sl,v){try{if(!AC||v<=0)return;const o=AC.createOscillator(),g=AC.createGain(),n=AC.currentTime;o.type=ty;o.frequency.setValueAtTime(fr,n);if(sl)o.frequency.exponentialRampToValueAtTime(Math.max(30,fr+sl),n+d);g.gain.setValueAtTime(.14*v,n);g.gain.exponentialRampToValueAtTime(.0002,n+d);o.connect(g);g.connect(AC.destination);o.start();o.stop(n+d)}catch(e){}}
+const sfx=(fr,d=.1,ty='sine',sl=0,v=1)=>tone(fr,d,ty,sl,v*save.set.sfx);
+const SCL=[0,3,7,10,12,10,7,3];
+setInterval(()=>{if(!AC)return;tone(165*2**(SCL[mi%8]/12),.5,'triangle',0,save.set.mus*.5);if(mi%8==0)tone(82,1.6,'sine',0,save.set.mus*.7);mi++},420);
+const ACH={fl:['First Lock','Lock your first gear'],gh:['Ghost Hands','Clear a level with no sentry above 50% alert'],sh:['Subharmonic','Lock a gear with a strobe below 75% of its spin rate'],cm:['Clockmaker','Clear the Dual-Target Challenge'],gr:['Grand Orrery','Clear all three levels']};
+function unlock(id){if(save.ach[id])return;save.ach[id]=1;store();toast={m:'Achievement: '+ACH[id][0],t:3};sfx(880,.4,'sine',500)}
+function burst(x,y,k){for(let i=0;i<k;i++){const a=Math.random()*7,s=40+Math.random()*220;pts.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,l:.4+Math.random()*.5})}}
+/* level 3 + difficulty */
+LV.push({name:'GRAND ORRERY',time:130,hold:1.6,g:[{x:170,y:145,r:62,hz:3.4,amp:.04,ph:0,gap:3*K,mark:Math.PI/2},{x:480,y:455,r:62,hz:2.4,amp:.05,ph:1.5,gap:9*K,mark:-Math.PI/2},{x:790,y:145,r:62,hz:2.9,amp:.045,ph:3,gap:14*K,mark:Math.PI/2}],s:[{cx:240,A:180,sp:.6,R:210,ph:0},{cx:480,A:220,sp:.75,R:210,ph:2},{cx:720,A:180,sp:.55,R:210,ph:4}]});
+const BH=LV.map(l=>l.hold),BT=LV.map(l=>l.time),DIF=['Easy','Normal','Hard'];
+const _load=load;load=function(n){_load(n);const d=save.set.dif;LV[n].hold=BH[n]*[.8,1,1.2][d];time=BT[n]*[1.3,1,.85][d];S.forEach(s=>s.R*=[.85,1,1.12][d]);mxA=0;mf=0;mcd=0;toast=null};
+const _fl=flash;flash=function(g){_fl(g);sfx(900+f*40,.04,'square',0,.18);if(Math.random()<.4)burst(g.x,g.y,2)};
+const _end=end;end=function(s,w){const was=state;_end(s,w);if(was==='play'&&state!=='play')finish()};
+function trim(d){sp+=d*.015;if(sp<0)sp+=1;if(firing)noise=Math.min(1,noise+.08)}
+function muffle(){if(save.muf&&mcd<=0&&state==='play'){mf=3;mcd=9;sfx(200,.4,'triangle',-80);toast={m:'Felt Muffler engaged',t:1.2}}}
+function padPoll(){const g=navigator.getGamepads&&navigator.getGamepads()[0];if(!g)return;const B=i=>!!(g.buttons[i]&&g.buttons[i].pressed),set=(k,v)=>{if(pp[k]!==v){pp[k]=v;keys[k]=v}},ed=(k,v,fn)=>{if(v&&!pp[k])fn();pp[k]=v};
+set('ArrowLeft',g.axes[0]<-.3);set('ArrowRight',g.axes[0]>.3);set('ArrowUp',g.axes[1]<-.5);set('ArrowDown',g.axes[1]>.5);set(' ',B(0));set('Shift',B(7));
+ed('q',B(4),()=>trim(-1));ed('e',B(5),()=>trim(1));ed('l',B(2),()=>{sel=(sel+1)%G.length});ed('f',B(1),muffle);ed('s',B(9),()=>{state==='play'?pm():state==='pause'&&resume()})}
+const _upd=update;update=function(dt){padPoll();pts.forEach(q=>{q.x+=q.vx*dt;q.y+=q.vy*dt;q.l-=dt});pts=pts.filter(q=>q.l>0);if(toast&&(toast.t-=dt)<=0)toast=null;
+if(state!=='play')return _upd(dt);
+mf-=dt;mcd-=dt;const a0=S.map(s=>s.alert),d0=G.filter(g=>g.done).length;_upd(dt);
+if(mf>0)S.forEach((s,i)=>{if(s.alert>a0[i])s.alert=a0[i]+(s.alert-a0[i])*.25});
+S.forEach(s=>mxA=Math.max(mxA,s.alert));
+if(G.filter(g=>g.done).length>d0){const g=G[sel];save.locks++;unlock('fl');if(f<g.hz*.75)unlock('sh');sfx(880,.4,'sine',500);shake=6;burst(g.x,g.y,30)}
+if(mxA>60&&Math.floor(t*4)!==Math.floor((t-dt)*4))sfx(300+mxA*4,.08,'square',0,.5)};
+overlay=function(){};
+function drawLayer(){pts.forEach(q=>{X.globalAlpha=Math.max(0,q.l*2);X.fillStyle='#ffe9a0';X.fillRect(q.x,q.y,3,3)});X.globalAlpha=1;
+if(state==='play'||state==='pause'){X.font='11px monospace';X.textAlign='right';X.fillStyle=mf>0?'#7ff0ff':save.muf?(mcd<=0?'#6aff9a':'#777'):'#555';X.fillText(save.muf?(mf>0?'MUFFLED '+mf.toFixed(1):mcd<=0?'MUFFLER READY [F]':'MUFFLER '+Math.ceil(mcd)):'MUFFLER LOCKED (clear Level 1)',W-12,62+S.length*16+10)}
+if(toast){X.globalAlpha=Math.min(1,toast.t);X.font='bold 26px Georgia,serif';X.textAlign='center';X.fillStyle='#ffd166';X.fillText(toast.m,W/2,120);X.globalAlpha=1}}
+const _dr=draw;draw=function(){_dr();drawLayer()};
+/* ui */
+const btn=(a,t,x='')=>`<button class="b" data-a="${a}" ${x}>${t}</button>`,show=h=>{U.innerHTML=h;U.className=''};
+function menu(){state='menu';back='menu';show(`<h1>G1612: ORRERY STROBOSCOPE</h1><p>Freeze the brass gears with light, slip aboard, and wake nothing.</p>${btn('new','Launch Mission')}${btn('cont','Continue',save.un>1?'':'disabled')}${btn('lv','Level Select')}${btn('set','Settings')}${btn('ach','Achievements')}${btn('cred','Credits')}`)}
+function levels(){show(`<h2>Level Select</h2>${LV.map((l,i)=>btn('go:'+i,`${i+1}. ${l.name}${save.best[i]?' · best '+save.best[i]:''}`,i<save.un?'':'disabled')).join('')}${btn('menu','Back')}`)}
+function sett(){show(`<h2>Settings</h2><div class="row">Music <input type="range" min="0" max="1" step=".05" value="${save.set.mus}" oninput="save.set.mus=+this.value;store()"></div><div class="row">Effects <input type="range" min="0" max="1" step=".05" value="${save.set.sfx}" oninput="save.set.sfx=+this.value;store()"></div>${btn('dif','Difficulty: '+DIF[save.set.dif])}${btn('fs','Toggle Fullscreen')}<p>Space/mouse strobe · ←/→ tune (Shift fine) · ↑/↓ coarse · Q/E trim · Tab lane · F muffler · P pause · gamepad and touch supported</p>${btn('reset','Reset Save')}${btn(back,'Back')}`)}
+function achs(){show(`<h2>Achievements</h2>${Object.keys(ACH).map(k=>`<p>${save.ach[k]?'★':'☆'} <b>${ACH[k][0]}</b>: ${ACH[k][1]}</p>`).join('')}${btn('menu','Back')}`)}
+function cred(){show(`<h2>Credits</h2><p>Design, code and sound: generated in one HTML file.</p><p>Gears locked in total: ${save.locks}</p>${btn('menu','Back')}`)}
+function pm(){state='pause';back='pause';show(`<h2>Paused</h2>${btn('resume','Resume')}${btn('restart','Restart Level')}${btn('set','Settings')}${btn('menu','Main Menu')}`)}
+const resume=()=>{state='play';U.className='off'},go=n=>{load(n);U.className='off';toast={m:'Level '+(n+1)+': '+LV[n].name,t:3}};
+function finish(){if(state==='win'){const L=LV[lv],sc=Math.round(1000+(L.time?time*10:Math.max(0,60-t)*10)+(1-mxA/100)*500),nb=sc>save.best[lv];if(nb)save.best[lv]=sc;save.un=Math.max(save.un,Math.min(3,lv+2));if(lv===0)save.muf=1;if(mxA<50)unlock('gh');if(lv===1)unlock('cm');if(lv===2)unlock('gr');store();[523,659,784,1047].forEach((n,i)=>setTimeout(()=>sfx(n,.3,'triangle'),i*140));
+show(`<h2>${lv<2?'Level Cleared':'Grand Orrery Mastered'}</h2><p>Score ${sc}${nb?' (new best!)':''} · peak alert ${Math.round(mxA)}%</p>${lv==0?'<p>Felt Muffler unlocked: press F to dampen noise for 3s.</p>':''}${lv<2?btn('next','Next Level'):''}${btn('restart','Replay')}${btn('menu','Main Menu')}`)}
+else{sfx(130,1,'sawtooth',-90);show(`<h2>Detected</h2><p>${why}</p>${btn('restart','Retry Level')}${btn('menu','Main Menu')}`)}}
+function act(a){const[k,v]=a.split(':');({new:()=>go(0),cont:()=>go(Math.min(save.un-1,2)),lv:levels,go:()=>go(+v),set:sett,ach:achs,cred,menu,pause:pm,resume,restart:()=>go(lv),next:()=>go(lv+1),dif:()=>{save.set.dif=(save.set.dif+1)%3;store();sett()},fs:()=>{try{document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()}catch(e){}},reset:()=>{save={un:1,best:[0,0,0],ach:{},set:save.set,locks:0,muf:0};store();sett()}})[k]()}
+U.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b||b.disabled)return;actx();sfx(600,.06,'square',0,.6);act(b.dataset.a)});
+addEventListener('keydown',e=>{const k=e.key.length===1?e.key.toLowerCase():e.key;actx();
+if(state==='play'){if(k==='p'||k==='Escape'){e.stopImmediatePropagation();e.preventDefault();pm()}else if(k==='m'){e.stopImmediatePropagation();menu()}else if(k==='f'&&!e.repeat)muffle()}
+else{e.stopImmediatePropagation();if(k==='r'&&state!=='menu')go(lv);else if((k==='p'||k==='Escape')&&state==='pause')resume();else if(k==='Enter'&&state==='win'&&lv<2)go(lv+1)}},true);
+document.querySelectorAll('#tc button').forEach(b=>{const k=b.dataset.k;b.addEventListener('pointerdown',e=>{e.preventDefault();e.stopPropagation();actx();
+if(k==='q')trim(-1);else if(k==='e')trim(1);else if(k==='lane')sel=(sel+1)%G.length;else if(k==='f')muffle();else if(k==='p'){if(state==='play')pm();else if(state==='pause')resume()}else keys[k]=true});
+['pointerup','pointerleave','pointercancel'].forEach(ev=>b.addEventListener(ev,()=>{if(['ArrowLeft','ArrowRight',' '].includes(k))keys[k]=false}))});
+/* boot */
+load(0);state='menu';show('<h1>G1612</h1><p>Winding the orrery...</p><div class="ld"><i></i></div>');setTimeout(menu,1300);
+</script></body></html>
